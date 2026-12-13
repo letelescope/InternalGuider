@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -51,6 +51,8 @@ namespace NINA.Plugin.InternalGuider {
         public double FocalLengthMm { get; set; }
         public double? DeclinationDeg { get; set; }
         public string PierSide { get; set; }
+        /// <summary>Angle mécanique du rotateur au moment de la calibration (null : pas de rotateur ou option désactivée).</summary>
+        public double? RotatorAngleDeg { get; set; }
         public bool Simulated { get; set; }
         public DateTime Date { get; set; }
         public string Warnings { get; set; }
@@ -350,6 +352,7 @@ namespace NINA.Plugin.InternalGuider {
                 FocalLengthMm = src.FocalLengthMm,
                 DeclinationDeg = src.DeclinationDeg,   // la vitesse RA se réfère à la déclinaison de la calibration d'origine
                 PierSide = newSide,
+                RotatorAngleDeg = src.RotatorAngleDeg,
                 Simulated = false,
                 Derived = true,
                 Date = DateTime.Now,
@@ -360,9 +363,56 @@ namespace NINA.Plugin.InternalGuider {
             return d;
         }
 
-        /// <summary>Envoie quelques impulsions sur un axe et compare le déplacement à celui prévu (même sens ou sens opposé).</summary>
+        /// <summary>
+        /// Après une rotation de la caméra de guidage (bague de rotation, rotateur devant le diviseur optique) : les vitesses
+        /// ne changent pas, seuls les angles des axes tournent. Une impulsion par axe mesure la nouvelle direction réelle
+        /// (Ouest pour l'AD, Nord pour la Déc), quel que soit le sens de l'image (le prisme du diviseur la retourne) ;
+        /// l'écart prévu sert seulement de contrôle dans le journal. Renvoie null si l'étoile ne bouge pas assez.
+        /// </summary>
+        public async Task<CalibrationData> DeriveForRotationAsync(CalibrationData src, double deltaDeg, CancellationToken ct) {
+            report("mise à jour de la calibration après rotation…");
+            var first = await capture(ct).ConfigureAwait(false);
+            var candidates = first.Stars
+                .Where(s => s.X > SelectionEdgePx && s.Y > SelectionEdgePx &&
+                            s.X < first.Width - SelectionEdgePx && s.Y < first.Height - SelectionEdgePx)
+                .ToList();
+            var start = StarSelection.Pick(candidates);
+            if (start == null) throw new CalibrationException("aucune étoile de guidage utilisable dans l'image.");
+            first.Selected = start;
+            onFrame?.Invoke(first);
+
+            var ra = await ProbeSign("RA", GuideDir.West, GuideDir.East, src.RaRatePxPerMs, NormAngle(src.RaAngleDeg + deltaDeg), start, ct, true).ConfigureAwait(false);
+            if (ra == null) return null;
+            var dec = await ProbeSign("Dec", GuideDir.North, GuideDir.South, src.DecRatePxPerMs, NormAngle(src.DecAngleDeg + deltaDeg), ra.End, ct, true).ConfigureAwait(false);
+            if (dec == null) return null;
+
+            double turnedRa = NormAngle(ra.MeasuredDeg - src.RaAngleDeg), turnedDec = NormAngle(dec.MeasuredDeg - src.DecAngleDeg);
+            var d = new CalibrationData {
+                RaAngleDeg = ra.MeasuredDeg,
+                DecAngleDeg = dec.MeasuredDeg,
+                RaRatePxPerMs = src.RaRatePxPerMs,
+                DecRatePxPerMs = src.DecRatePxPerMs,
+                PixelScale = src.PixelScale,
+                FocalLengthMm = src.FocalLengthMm,
+                DeclinationDeg = src.DeclinationDeg,
+                PierSide = src.PierSide,
+                RotatorAngleDeg = src.RotatorAngleDeg,
+                Simulated = false,
+                Derived = true,
+                Date = DateTime.Now,
+                Warnings = $"calibration mise à jour après rotation de la caméra (rotation mesurée : RA {turnedRa:+0;-0;0}°, Dec {turnedDec:+0;-0;0}° ; " +
+                           $"caméra principale : {deltaDeg:+0.0;-0.0;0.0}°)"
+            };
+            d.OrthogonalityDeg = NormAngle(d.DecAngleDeg - d.RaAngleDeg);
+            if (Math.Abs(Math.Abs(d.OrthogonalityDeg) - 90) > 20)
+                d.Warnings += $" ; attention : axes peu orthogonaux ({d.OrthogonalityDeg:0}°), une calibration complète est conseillée";
+            return d;
+        }
+
+        /// <summary>Envoie quelques impulsions sur un axe et compare le déplacement à celui prévu (même sens ou sens opposé).
+        /// Avec anyDirection, toute direction est acceptée : on garde simplement la direction mesurée.</summary>
         private async Task<ProbeResult> ProbeSign(string name, GuideDir outDir, GuideDir backDir, double rate, double angleDeg,
-                                                  StarInfo origin, CancellationToken ct) {
+                                                  StarInfo origin, CancellationToken ct, bool anyDirection = false) {
             if (rate <= 0) return null;
             int ms = (int)(Math.Round(Math.Min(MaxStepMs, Math.Max(500, 8.0 / rate)) / 50.0) * 50);
             double ux = Math.Cos(angleDeg * Math.PI / 180.0);
@@ -388,7 +438,8 @@ namespace NINA.Plugin.InternalGuider {
             if (dist >= 2) {
                 double dot = (dx * ux + dy * uy) / dist;
                 measured = Math.Atan2(dy, dx) * 180.0 / Math.PI;
-                if (Math.Abs(dot) >= 0.5) { sign = dot > 0 ? 1 : -1; verdict = sign > 0 ? "même sens" : "sens inversé"; }   // sinon : ni le sens prévu ni son opposé
+                if (anyDirection) { sign = 1; verdict = "direction mesurée retenue"; }
+                else if (Math.Abs(dot) >= 0.5) { sign = dot > 0 ? 1 : -1; verdict = sign > 0 ? "même sens" : "sens inversé"; }   // sinon : ni le sens prévu ni son opposé
                 else verdict = "direction inattendue";
                 Log?.Invoke($"vérification {name} : {tries} impulsion(s) de {ms} ms, déplacement {dist:0.0} px, direction mesurée {measured:0}° (prévue {angleDeg:0}°, cos {dot:0.00}) → {verdict}");
             } else {

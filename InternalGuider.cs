@@ -37,8 +37,12 @@ namespace NINA.Plugin.InternalGuider {
 
         private readonly ICameraMediator cameraMediator;
 
-        public InternalGuider(CameraChooserVM cameraChooser, ITelescopeMediator telescopeMediator, IProfileService profileService, ICameraMediator cameraMediator = null) {
+        private readonly IRotatorMediator rotatorMediator;
+
+        public InternalGuider(CameraChooserVM cameraChooser, ITelescopeMediator telescopeMediator, IProfileService profileService,
+                              ICameraMediator cameraMediator = null, IRotatorMediator rotatorMediator = null) {
             this.cameraMediator = cameraMediator;
+            this.rotatorMediator = rotatorMediator;
             this.profileService = profileService;
             this.cameraChooser = cameraChooser;
             this.telescopeMediator = telescopeMediator;
@@ -296,7 +300,14 @@ namespace NINA.Plugin.InternalGuider {
                     PixelScale = PixelScale,
                     ProfileService = profileService,
                     Mount = telescopeMediator != null ? new NinaMount(telescopeMediator) : null,
-                    MonoMode = GuiderSettings.MonoCamera
+                    MonoMode = GuiderSettings.MonoCamera,
+                    // Angle mécanique du rotateur connecté dans NINA (null s'il n'y en a pas)
+                    RotatorAngle = () => {
+                        try {
+                            var info = rotatorMediator?.GetInfo();
+                            return info != null && info.Connected ? info.MechanicalPosition : (double?)null;
+                        } catch (Exception) { return null; }
+                    }
                 };
                 if (GuiderSettings.MonoCamera) {
                     preview.MonoCapture = BuildMonoCapture();

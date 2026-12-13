@@ -198,6 +198,39 @@ namespace NINA.Plugin.InternalGuider {
         /// <summary>Monture réelle (via NINA), ou null si indisponible.</summary>
         public IGuideMount Mount { get; set; }
 
+        /// <summary>Angle mécanique du rotateur de NINA (null : pas de rotateur connecté).</summary>
+        public Func<double?> RotatorAngle { get; set; }
+
+        /// <summary>Angle du rotateur à enregistrer avec une calibration (seulement si l'option est active).</summary>
+        private double? RotatorAngleForCalibration() => GuiderSettings.FollowRotator && !Simulation ? RotatorAngle?.Invoke() : null;
+
+        /// <summary>
+        /// Avant le guidage : si la caméra de guidage tourne avec le rotateur et que l'angle a changé depuis la calibration,
+        /// la calibration est tournée et vérifiée (une impulsion par axe). En cas d'échec, rien n'est enregistré : le guidage
+        /// lancera une calibration complète (ou refusera de démarrer, comme sans calibration).
+        /// </summary>
+        private async Task EnsureCalibrationForRotatorAsync(IGuideMount mount, Action<string> progress, CancellationToken ct) {
+            if (!GuiderSettings.FollowRotator || Simulation || calibrating || guiding || cameraRef == null) return;
+            double? now = RotatorAngle?.Invoke();
+            if (!now.HasValue) return;
+            if (CheckPrerequisites(mount, out var cal) != null || cal == null) return;
+            if (!cal.RotatorAngleDeg.HasValue) {
+                // Calibration faite sans l'option (ou avant cette version) : on note l'angle actuel comme référence
+                cal.RotatorAngleDeg = now.Value;
+                CalibrationData.Save(cal);
+                return;
+            }
+            double delta = ((now.Value - cal.RotatorAngleDeg.Value) % 360 + 540) % 360 - 180;
+            if (Math.Abs(delta) < 0.5) return;
+            progress?.Invoke($"rotateur tourné de {delta:+0.0;-0.0;0.0}° : mise à jour de la calibration…");
+            Logger.Info($"InternalGuider: rotateur tourné de {delta:0.0}° depuis la calibration, mise à jour de la calibration");
+            string err = await UpdateCalibrationForRotationAsync(delta, ct);
+            if (err != null) {
+                Logger.Warning("InternalGuider: mise à jour de la calibration après rotation impossible : " + err);
+                Publish(null, "Rotateur : " + err);
+            }
+        }
+
         /// <summary>Dernier résultat de détection (servira à la calibration et au guidage).</summary>
         public DetectionResult LastResult => lastResult;
 
@@ -511,6 +544,7 @@ namespace NINA.Plugin.InternalGuider {
                     r => { CaptureStartMark(r); Publish(BuildImage(r), null); });
 
                 var data = await engine.RunAsync(PixelScale, GuiderSettings.FocalLengthMm, simulated, token);
+                data.RotatorAngleDeg = RotatorAngleForCalibration();
                 CalibrationData.Save(data);
                 ShowCalibrationReport(data, true);
                 ok = true;
@@ -891,7 +925,10 @@ namespace NINA.Plugin.InternalGuider {
                 return false;
             }
 
-            if (!forceCalibration) await EnsureCalibrationForSideAsync(mount, progress, ct);
+            if (!forceCalibration) {
+                await EnsureCalibrationForSideAsync(mount, progress, ct);
+                await EnsureCalibrationForRotatorAsync(mount, progress, ct);
+            }
 
             string problem = CheckPrerequisites(mount, out var cal);
             if (forceCalibration || problem != null) {
@@ -978,6 +1015,7 @@ namespace NINA.Plugin.InternalGuider {
             }
 
             await EnsureCalibrationForSideAsync(mount, null, CancellationToken.None);
+            await EnsureCalibrationForRotatorAsync(mount, null, CancellationToken.None);
 
             string problem = CheckPrerequisites(mount, out var cal);
             if (problem != null) {
@@ -1153,7 +1191,79 @@ namespace NINA.Plugin.InternalGuider {
 
         public string GraphScaleUnit => graphInArcsec ? "″" : "px";
 
+        /// <summary>
+        /// Met à jour la calibration du côté du pier actuel après une rotation de la caméra de guidage
+        /// (demandé par Planitario, outil « Ajuster la caméra »). Renvoie null si c'est fait, sinon la raison.
+        /// En simulation, les angles sont simplement tournés de l'écart donné.
+        /// </summary>
+        public async Task<string> UpdateCalibrationForRotationAsync(double deltaDeg, CancellationToken ct) {
+            if (calibrating || guiding) return "arrête d'abord le guidage ou la calibration en cours";
+            IGuideMount mount = Simulation ? simMount : Mount;
+            if (mount == null || !mount.IsAvailable) return "la monture n'est pas connectée dans NINA";
+            string problem = CheckPrerequisites(mount, out var source);
+            if (problem != null) return problem;
+
+            if (Simulation) {
+                var d = new CalibrationData {
+                    RaAngleDeg = source.RaAngleDeg + deltaDeg, DecAngleDeg = source.DecAngleDeg + deltaDeg,
+                    RaRatePxPerMs = source.RaRatePxPerMs, DecRatePxPerMs = source.DecRatePxPerMs,
+                    PixelScale = source.PixelScale, FocalLengthMm = source.FocalLengthMm, DeclinationDeg = source.DeclinationDeg,
+                    PierSide = source.PierSide, Simulated = true, Derived = true, Date = DateTime.Now,
+                    Warnings = $"SIMULATION : calibration tournée de {deltaDeg:+0.0;-0.0;0.0}°"
+                };
+                d.OrthogonalityDeg = source.OrthogonalityDeg;
+                CalibrationData.Save(d);
+                ShowCalibrationReport(d, false);
+                Publish(null, "Rotation : " + d.Warnings);
+                return null;
+            }
+
+            var camera = cameraRef;
+            if (camera == null) return "la caméra de guidage n'est pas connectée";
+            string result = null;
+            IsCalibrating = true;
+            try {
+                await Task.Run(() => Stop());
+                if (shutdown) return "Internal Guider se ferme";
+                calibrationCts = new CancellationTokenSource();
+                using (ct.Register(() => { try { calibrationCts?.Cancel(); } catch (Exception) { } })) {
+                    var engine = new CalibrationEngine(
+                        c => CaptureAsync(camera, c), mount,
+                        text => Publish(null, "Rotation : " + text),
+                        r => Publish(BuildImage(r), null));
+                    engine.Log = t => { Logger.Info("InternalGuider: " + t); GuideLog.AppendCalibration("Rotation : " + t); };
+                    var derived = await engine.DeriveForRotationAsync(source, deltaDeg, calibrationCts.Token);
+                    if (derived != null) {
+                        derived.RotatorAngleDeg = RotatorAngleForCalibration();
+                        CalibrationData.Save(derived);
+                        ShowCalibrationReport(derived, false);
+                        Logger.Info("InternalGuider: calibration mise à jour après rotation : " + derived.Summary());
+                        GuideLog.AppendCalibration("Rotation : " + derived.Summary());
+                        Publish(null, "Rotation : " + derived.Warnings);
+                    } else {
+                        result = "l'étoile n'a pas assez bougé pendant la vérification : une calibration complète est nécessaire";
+                        Publish(null, "Rotation : " + result + ".");
+                    }
+                }
+            } catch (OperationCanceledException) {
+                result = "mise à jour annulée";
+            } catch (CalibrationException ex) {
+                result = ex.Message;
+                Publish(null, "Rotation : " + ex.Message);
+            } catch (Exception ex) {
+                Logger.Error(ex);
+                result = ex.Message;
+            } finally {
+                calibrationCts?.Dispose();
+                calibrationCts = null;
+                IsCalibrating = false;
+                if (!shutdown) Start(camera);
+            }
+            return result;
+        }
+
         public PreviewViewModel() {
+            GuideFrameExport.RotationHandler = UpdateCalibrationForRotationAsync;
             guideParameters.AggressivenessRa = (float)(GuiderSettings.AggressivenessRaPercent / 100.0);
             guideParameters.AggressivenessDec = (float)(GuiderSettings.AggressivenessDecPercent / 100.0);
             guideParameters.HysteresisRa = (float)(GuiderSettings.HysteresisRaPercent / 100.0);

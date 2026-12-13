@@ -53,6 +53,12 @@ namespace NINA.Plugin.InternalGuider {
         }
 
         /// <summary>Caméra unique : la caméra principale du profil NINA sert au guidage.</summary>
+        /// <summary>La caméra de guidage tourne avec le rotateur : la calibration suit l'angle du rotateur de NINA.</summary>
+        public bool FollowRotator {
+            get => GuiderSettings.FollowRotator;
+            set { GuiderSettings.FollowRotator = value; RaisePropertyChanged(); }
+        }
+
         public bool MonoCamera {
             get => GuiderSettings.MonoCamera;
             set {

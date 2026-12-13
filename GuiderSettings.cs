@@ -52,6 +52,7 @@ namespace NINA.Plugin.InternalGuider {
             public bool PecRecord { get; set; }
             public int? PecStrengthPercent { get; set; }
             public bool? GuideAfterCalibration { get; set; }
+            public bool? FollowRotator { get; set; }
             public bool AutoGainAtStart { get; set; }
             public bool ShowFwhm { get; set; }
             public bool? ShowStarProfile { get; set; }
@@ -107,6 +108,7 @@ namespace NINA.Plugin.InternalGuider {
         private static bool pecRecord;
         private static int pecStrengthPercent = 80;
         private static bool guideAfterCalibration = true;
+        private static bool followRotator;
         private static bool autoGainAtStart;
         private static bool showFwhm;
         private static bool showStarProfile = true;
@@ -225,6 +227,15 @@ namespace NINA.Plugin.InternalGuider {
         public static bool GuideAfterCalibration {
             get { Load(); return guideAfterCalibration; }
             set { Load(); guideAfterCalibration = value; Save(); }
+        }
+
+        /// <summary>
+        /// La caméra de guidage tourne avec le rotateur (rotateur devant le diviseur optique, ou lunette guide sur la partie
+        /// tournante) : la calibration suit alors l'angle du rotateur. Désactivé par défaut (rotateur derrière le diviseur).
+        /// </summary>
+        public static bool FollowRotator {
+            get { Load(); return followRotator; }
+            set { Load(); followRotator = value; Save(); }
         }
 
         /// <summary>Gain automatique avant la calibration ou le guidage, au plus une fois par heure (persistant, désactivé par défaut).</summary>
@@ -454,6 +465,7 @@ namespace NINA.Plugin.InternalGuider {
                 if (data != null) { showFwhm = data.ShowFwhm; if (data.ShowStarProfile.HasValue) showStarProfile = data.ShowStarProfile.Value; }
                 autoGainAtStart = data != null && data.AutoGainAtStart;
                 if (data?.GuideAfterCalibration != null) guideAfterCalibration = data.GuideAfterCalibration.Value;
+                if (data?.FollowRotator != null) followRotator = data.FollowRotator.Value;
                 if (data != null) { pecApply = data.PecApply; pecRecord = data.PecRecord; aiMode = data.AiMode; }
                 if (data?.AiLearnMin != null) aiLearnMin = Math.Max(5, Math.Min(60, data.AiLearnMin.Value));
                 if (data?.AiRetuneMin != null) aiRetuneMin = data.AiRetuneMin.Value <= 0 ? 0 : Math.Max(10, Math.Min(240, data.AiRetuneMin.Value));
@@ -501,7 +513,7 @@ namespace NINA.Plugin.InternalGuider {
         private static Data Snapshot() {
             return new Data { GuideCameraId = guideCameraId, FocalLengthMm = focalLengthMm, CalibrationStepMs = calibrationStepMs, MaxRaMs = maxRaMs, MaxDecMs = maxDecMs,
                             AggressivenessRaPercent = aggressivenessRa, AggressivenessDecPercent = aggressivenessDec,
-                            HysteresisRaPercent = hysteresisRa, HysteresisDecPercent = hysteresisDec, DecMode = decMode, DecModeHandedness = decModeHandedness, IntegralDecPercent = integralDec, MinMovePx = minMovePx, PostFlipMaxDecMs = postFlipMaxDecMs, DecBacklashMs = decBacklashMs, PecApply = pecApply, PecRecord = pecRecord, AiMode = aiMode, AiLearnMin = aiLearnMin, AiEvalMin = aiEvalMin, AiRetuneMin = aiRetuneMin, InterExpEnabled = interExpEnabled, MonoCamera = monoCamera, CameraDiag = cameraDiag, InterExpBudgetMs = interExpBudgetMs, InterExpRotationDeg = interExpRotationDeg, InterExpScaleArcsec = interExpScaleArcsec, InterExpJumpArcsec = interExpJumpArcsec, DitherPixels = ditherPixels, DitherRaOnly = ditherRaOnly, PecStrengthPercent = pecStrengthPercent, GuideAfterCalibration = guideAfterCalibration, AutoGainAtStart = autoGainAtStart, ShowFwhm = showFwhm, ShowStarProfile = showStarProfile, UseDarkLibrary = useDarkLibrary, GuideLogDisabled = guideLogDisabled,
+                            HysteresisRaPercent = hysteresisRa, HysteresisDecPercent = hysteresisDec, DecMode = decMode, DecModeHandedness = decModeHandedness, IntegralDecPercent = integralDec, MinMovePx = minMovePx, PostFlipMaxDecMs = postFlipMaxDecMs, DecBacklashMs = decBacklashMs, PecApply = pecApply, PecRecord = pecRecord, AiMode = aiMode, AiLearnMin = aiLearnMin, AiEvalMin = aiEvalMin, AiRetuneMin = aiRetuneMin, InterExpEnabled = interExpEnabled, MonoCamera = monoCamera, CameraDiag = cameraDiag, InterExpBudgetMs = interExpBudgetMs, InterExpRotationDeg = interExpRotationDeg, InterExpScaleArcsec = interExpScaleArcsec, InterExpJumpArcsec = interExpJumpArcsec, DitherPixels = ditherPixels, DitherRaOnly = ditherRaOnly, PecStrengthPercent = pecStrengthPercent, GuideAfterCalibration = guideAfterCalibration, FollowRotator = followRotator, AutoGainAtStart = autoGainAtStart, ShowFwhm = showFwhm, ShowStarProfile = showStarProfile, UseDarkLibrary = useDarkLibrary, GuideLogDisabled = guideLogDisabled,
                             UseMultiStar = useMultiStar, MultiStarCount = multiStarCount,
                             CloudPauseDisabled = cloudPauseDisabled, CloudFluxPercent = cloudFluxPercent, LostTimeoutMin = lostTimeoutMin,
                             FocalByCamera = focalByCamera, BackupStarDisabled = backupStarDisabled, StretchIndex = stretchIndex, SimulateClouds = simulateClouds, GraphInArcsec = graphInArcsec };

@@ -1,4 +1,4 @@
-using System.Collections.Generic;
+﻿using System.Collections.Generic;
 using System.ComponentModel.Composition;
 using NINA.Core.Utility;
 using NINA.Equipment.Interfaces;
@@ -27,7 +27,8 @@ namespace NINA.Plugin.InternalGuider {
             [Import(AllowDefault = true)] ITelescopeMediator telescopeMediator,
             [Import(AllowDefault = true)] IExposureDataFactory exposureDataFactory,
             [Import(AllowDefault = true)] IImageDataFactory imageDataFactory,
-            [Import(AllowDefault = true)] ICameraMediator cameraMediator) {
+            [Import(AllowDefault = true)] ICameraMediator cameraMediator,
+            [Import(AllowDefault = true)] IRotatorMediator rotatorMediator) {
 
             Logger.Info($"InternalGuider: IProfileService={(profileService != null)}, " +
                         $"ITelescopeMediator={(telescopeMediator != null)}, " +
@@ -40,7 +41,7 @@ namespace NINA.Plugin.InternalGuider {
                 chooser = new CameraChooserVM(profileService, telescopeMediator, (ISbigSdk)null,
                     exposureDataFactory, imageDataFactory, new NoCameraProviders());
             }
-            guider = new InternalGuider(chooser, telescopeMediator, profileService, cameraMediator);
+            guider = new InternalGuider(chooser, telescopeMediator, profileService, cameraMediator, rotatorMediator);
         }
 
         public string Name => "Internal Guider";
